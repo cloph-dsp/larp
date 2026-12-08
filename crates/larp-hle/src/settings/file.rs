@@ -23,16 +23,44 @@ fn entry(line: &str) -> Option<(&str, &str)> {
         return None;
     }
     let (key, value) = t.split_once('=')?;
-    let value = value.split([';', '#']).next().unwrap_or("");
-    Some((key.trim(), value.trim()))
+    Some((key.trim(), value_of(value)))
+}
+
+/// What follows a line's `=`, as its value: between double quotes when it
+/// starts with one, so it can hold a `;` or a `#`; otherwise up to its
+/// inline comment, trimmed.
+fn value_of(value: &str) -> &str {
+    let value = value.trim_start();
+    if let Some(end) = value.strip_prefix('"').and_then(|rest| rest.find('"')) {
+        return &value[1..end + 1];
+    }
+    value.split([';', '#']).next().unwrap_or("").trim()
 }
 
 /// A `key = value` line's inline comment, from its `;` or `#` on (what
-/// [`entry`] leaves out of the value), trailing spaces left out.
+/// [`entry`] leaves out of the value), trailing spaces left out. A quoted
+/// value's own `;` or `#` is part of the value, not a comment.
 fn inline_comment(line: &str) -> Option<&str> {
     let (_, value) = line.split_once('=')?;
-    let at = value.find([';', '#'])?;
-    Some(value[at..].trim_end())
+    let value = value.trim_start();
+    let after = value
+        .strip_prefix('"')
+        .and_then(|rest| rest.find('"').map(|end| &rest[end + 1..]))
+        .unwrap_or(value);
+    let at = after.find([';', '#'])?;
+    Some(after[at..].trim_end())
+}
+
+/// `value` as a line writes it: between double quotes when it holds a `;` or
+/// a `#`, or a space at either end, so it reads back as written. A value with
+/// a `"` in it is written as it is: no path can have one.
+fn written(value: &str) -> String {
+    let quote = value.contains([';', '#']) || value.trim() != value;
+    if quote && !value.contains('"') {
+        format!("\"{value}\"")
+    } else {
+        value.to_owned()
+    }
 }
 
 /// The section a page's options are in.
@@ -86,7 +114,7 @@ impl File {
     /// at the end of the file. The replaced line's inline comment stays
     /// after the new value.
     pub(super) fn set(&mut self, key: &str, value: &str, page: Page) {
-        let line = format!("{key} = {value}");
+        let line = format!("{key} = {}", written(value));
         if let Some(i) = self
             .lines
             .iter()
@@ -224,7 +252,7 @@ pub(super) fn default_text() -> String {
          \n\
          ; Pipeline cache folder. Where compiled pipelines (the driver's blobs) and the lists of the title's\n\
          ; pipelines are kept, in place of the `pipelines` folder of the cache. A path with `;` or `#` in it\n\
-         ; cannot be written here (the variable takes any).\n\
+         ; goes in double quotes, as the menu writes it.\n\
          ; Values: default, a folder's path. Takes effect at the next start. LARP_PIPELINE_CACHE_DIR wins over it.\n\
          pipeline_cache_dir = default\n\
          \n\
@@ -264,6 +292,44 @@ mod tests {
             file.text(),
             "[untested]\ntexture_distance_buildings = 1 ; mine\nobject_detail_distance = 2\n"
         );
+    }
+
+    #[test]
+    fn a_quoted_value_holds_a_semicolon_or_a_hash() {
+        let file = File::parse("[layer]\npipeline_cache_dir = \"D:\\My #1 games\\pipelines\"\n");
+        let entries: Vec<(&str, &str)> = file.entries().map(|e| (e.key, e.value)).collect();
+        assert_eq!(entries, [("pipeline_cache_dir", r"D:\My #1 games\pipelines")]);
+        assert_eq!(file.strays().count(), 0);
+
+        let commented = File::parse("[layer]\npipeline_cache_dir = \"D:\\C# games\\cache\" ; mine\n");
+        let entries: Vec<(&str, &str)> = commented.entries().map(|e| (e.key, e.value)).collect();
+        assert_eq!(entries, [("pipeline_cache_dir", r"D:\C# games\cache")]);
+        assert!(commented.text().contains("; mine"));
+    }
+
+    #[test]
+    fn a_value_without_quotes_still_ends_at_its_comment() {
+        let file = File::parse("[picture]\nupscaler = fsr ; best on my card\nreflex = on # boost\n");
+        let entries: Vec<(&str, &str)> = file.entries().map(|e| (e.key, e.value)).collect();
+        assert_eq!(entries, [("upscaler", "fsr"), ("reflex", "on")]);
+    }
+
+    #[test]
+    fn a_value_the_menu_writes_reads_back_as_written() {
+        let mut file = File::parse("[layer]\npipeline_cache_dir = default ; mine\n");
+        file.set("pipeline_cache_dir", r"D:\My #1 games\pipelines", Page::Picture);
+        assert_eq!(
+            file.text(),
+            "[layer]\npipeline_cache_dir = \"D:\\My #1 games\\pipelines\" ; mine\n"
+        );
+        let back = File::parse(&file.text());
+        let entries: Vec<(&str, &str)> = back.entries().map(|e| (e.key, e.value)).collect();
+        assert_eq!(entries, [("pipeline_cache_dir", r"D:\My #1 games\pipelines")]);
+
+        // A plain value stays plain, so the file keeps its look.
+        let mut plain = File::parse("[picture]\nupscaler = fsr\n");
+        plain.set("upscaler", "dlss", Page::Picture);
+        assert_eq!(plain.text(), "[picture]\nupscaler = dlss\n");
     }
 
     #[test]
