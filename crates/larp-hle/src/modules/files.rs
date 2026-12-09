@@ -932,6 +932,33 @@ mod tests {
     }
 
     #[test]
+    fn rewrite_unc_roots_keep_the_share_when_dot_dot_climbs() {
+        // A UNC install root is a prefix like any other: `..` stops at it, so
+        // neither form may climb from the share's folder to the share, or
+        // from the share to the server.
+        let root = utf16(r"\\server\share\Title");
+        assert_eq!(
+            from_zutf16(&rewrite_with_root(&root, false, &utf16(r"\..\..\escape"))),
+            r"\\server\share\Title\escape"
+        );
+        assert_eq!(
+            from_zutf16(&rewrite_with_root(&root, true, &utf16(r"\..\..\escape"))),
+            r"\\?\UNC\server\share\Title\escape"
+        );
+        // The share itself as the root: the floor is the share, not the server.
+        let share = utf16(r"\\server\share");
+        assert_eq!(
+            from_zutf16(&rewrite_with_root(&share, false, &utf16(r"\..\..\x"))),
+            r"\\server\share\x"
+        );
+        assert_eq!(
+            from_zutf16(&rewrite_with_root(&share, true, &utf16(r"\..\..\x"))),
+            r"\\?\UNC\server\share\x"
+        );
+    }
+
+
+    #[test]
     fn rewrite_verbatim_and_unc_roots_without_double_prefix() {
         // Already-verbatim host root must not become `\\?\\\?\C:\...`.
         let vroot = utf16(r"\\?\C:\Games\Title");
