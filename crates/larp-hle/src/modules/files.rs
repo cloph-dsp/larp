@@ -124,6 +124,23 @@ const VERBATIM: [u16; 4] = [b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u1
 /// host's MAX_PATH limit (248 characters for a directory, 260 for a file).
 const LONG: usize = 248;
 
+/// `tail`'s components with `.` dropped and `..` resolved against what came
+/// before it. `..` at the root is the root, as on a real drive: a title's
+/// `X:\..\a` names `X:\a`, never the folder above the drive.
+fn resolved_parts(tail: &[u16]) -> Vec<&[u16]> {
+    let dot = u16::from(b'.');
+    let mut parts: Vec<&[u16]> = Vec::new();
+    for part in tail.split(|c| SEPARATORS.contains(c)) {
+        match part {
+            [] => {}
+            [d] if *d == dot => {}
+            [d, e] if [*d, *e] == [dot; 2] => drop(parts.pop()),
+            _ => parts.push(part),
+        }
+    }
+    parts
+}
+
 /// `root` and the title's `tail` as a `\\?\` path. That form turns off the
 /// host's own clean-up, so `/` becomes `\` and `.` and `..` are resolved
 /// here (`..` stops at the root).
@@ -142,17 +159,7 @@ fn verbatim(root: &[u16], tail: &[u16]) -> Vec<u16> {
     while out.last() == Some(&backslash) {
         out.pop();
     }
-    let dot = u16::from(b'.');
-    let mut parts: Vec<&[u16]> = Vec::new();
-    for part in tail.split(|c| SEPARATORS.contains(c)) {
-        match part {
-            [] => {}
-            [d] if *d == dot => {}
-            [d, e] if [*d, *e] == [dot; 2] => drop(parts.pop()),
-            _ => parts.push(part),
-        }
-    }
-    for part in parts {
+    for part in resolved_parts(tail) {
         out.push(backslash);
         out.extend_from_slice(part);
     }
@@ -173,13 +180,29 @@ fn rewrite_with_root(root: &[u16], is_verbatim: bool, tail: &[u16]) -> Vec<u16> 
         out.push(0);
         return out;
     }
-    let mut out = Vec::with_capacity(root.len() + usize::from(needs_sep) + tail.len() + 1);
+    // The host resolves `.` and `..` in this form itself, and would climb
+    // out of the drive doing it, so they are resolved here as in `verbatim`.
+    let backslash = u16::from(b'\\');
+    let mut out = Vec::with_capacity(root.len() + tail.len() + 2);
     out.extend_from_slice(root);
-    // `X:` and `X:name` are relative to the root.
-    if needs_sep && !root.last().is_some_and(|c| SEPARATORS.contains(c)) {
-        out.push(b'\\'.into());
+    while out.last() == Some(&backslash) {
+        out.pop();
     }
-    out.extend_from_slice(tail);
+    // `X:` is the root of the drive, which the host wants as `X:\`.
+    if out.last() == Some(&u16::from(b':')) {
+        out.push(backslash);
+    }
+    let root_len = out.len();
+    // `X:name` is relative to the root.
+    for part in resolved_parts(tail) {
+        if out.last() != Some(&backslash) {
+            out.push(backslash);
+        }
+        out.extend_from_slice(part);
+    }
+    if out.len() == root_len && out.last() != Some(&backslash) {
+        out.push(backslash);
+    }
     out.push(0);
     out
 }
@@ -885,6 +908,26 @@ mod tests {
         assert_eq!(
             from_zutf16(&rewrite_with_root(&drive_root, false, &utf16("foo.rpf"))),
             r"C:\foo.rpf"
+        );
+    }
+
+    #[test]
+    fn rewrite_short_paths_resolve_dot_dot_at_the_root_like_verbatim() {
+        // The host would resolve `..` itself in this form, and climb out of
+        // the drive doing it; the `\\?\` branch already stops at the root.
+        let root = utf16(r"C:\Games\Title");
+        assert_eq!(
+            from_zutf16(&rewrite_with_root(&root, false, &utf16(r"\..\..\escape"))),
+            r"C:\Games\Title\escape"
+        );
+        assert_eq!(
+            from_zutf16(&rewrite_with_root(&root, false, &utf16(r"\a\..\b/./c"))),
+            r"C:\Games\Title\b\c"
+        );
+        // Inside the drive `..` still climbs; only the root is a floor.
+        assert_eq!(
+            from_zutf16(&rewrite_with_root(&root, false, &utf16(r"\a\b\..\..\..\c"))),
+            r"C:\Games\Title\c"
         );
     }
 
