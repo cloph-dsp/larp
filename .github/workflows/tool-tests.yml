@@ -1,0 +1,40 @@
+name: Tool Tests
+
+on:
+  push:
+    branches: [main, amd-test, linux-test]
+  pull_request:
+    branches: [main, amd-test, linux-test]
+
+concurrency:
+  group: tools-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  tool-tests:
+    name: Tool regression tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      # Each tool keeps its own suite and its own import layout; a per-tool step
+      # makes the failing tool obvious in the job summary.
+      - name: frame-report
+        working-directory: tools/frame-report
+        run: python3 -m unittest discover
+
+      - name: measure
+        working-directory: tools/measure
+        run: python3 -m unittest discover -s tests -t tests
+
+      - name: pr-groups
+        working-directory: tools/pr-groups
+        run: python3 -m unittest discover
+
+      - name: queue-report
+        working-directory: tools/queue-report
+        run: python3 -m unittest discover
