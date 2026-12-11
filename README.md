@@ -141,10 +141,9 @@ For security issues, do **not** open a public issue with exploit details; see **
 
 ## Building from Source
 
-Requirements: Windows 10/11 x64, Rust (`stable`), Visual Studio 2022 C++ Build Tools, and Windows 10/11 SDK (`dxc.exe`).
+Requirements: Windows 10/11 x64, Rust (version pinned in `rust-toolchain.toml`), Visual Studio 2022 C++ Build Tools, and Windows 10/11 SDK (`dxc.exe`).
 
 ```powershell
-$env:RUSTUP_TOOLCHAIN = 'stable'
 cargo test --workspace
 cargo build --release -p larp
 # Then copy target\release\larp.exe into your Larp\bin\ folder!
