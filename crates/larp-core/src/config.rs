@@ -2,7 +2,7 @@
 //! the default.
 
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result};
 
@@ -41,6 +41,15 @@ impl Config {
 }
 
 fn subdir(root: &Path, sub: &str) -> Result<PathBuf> {
+    // The sub-path must stay under `root`: an absolute one would replace
+    // it in `join`, and a `..` would walk out of it (item 12 of #4513).
+    // Callers pass fixed names and `<title id>/storage` forms.
+    let sub = Path::new(sub);
+    if sub.components().next().is_none()
+        || sub.components().any(|c| !matches!(c, Component::Normal(_)))
+    {
+        anyhow::bail!("subdirectory {sub:?} is not a plain relative path inside its root");
+    }
     let dir = root.join(sub);
     ensure_outside_repo(&dir)?;
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -302,5 +311,39 @@ mod tests {
         let inside = Path::new(env!("CARGO_MANIFEST_DIR")).join("pipelines-never-made");
         assert!(cache_dir_at(&inside).is_err());
         assert!(!inside.exists());
+    }
+
+    /// Item 12 of #4513: a sub-path must stay under its root. An absolute
+    /// one would replace the root in `join`; a `..` would walk out of it
+    /// before the outside-repo check ever sees a path still under the root.
+    #[test]
+    fn a_subdirectory_cannot_escape_its_root() {
+        let root = scratch("subdir-root");
+        for ok in ["images", "AB12/storage"] {
+            let made = subdir(&root, ok).unwrap_or_else(|e| panic!("{ok:?} stays usable: {e}"));
+            assert_eq!(made, root.join(ok));
+            assert!(made.is_dir());
+        }
+        let outside = root
+            .parent()
+            .unwrap()
+            .join(format!("larp-core-escape-{}", std::process::id()));
+        let absolute_path = scratch("subdir-absolute");
+        let escaped = subdir(&root, "../larp-core-escape-4513");
+        let absolute = subdir(&root, absolute_path.to_str().unwrap());
+        let dot = subdir(&root, ".");
+        let empty = subdir(&root, "");
+        let made_outside = outside.exists()
+            || absolute_path.exists()
+            || root.parent().unwrap().join("larp-core-escape-4513").exists();
+        let _ = std::fs::remove_dir_all(&absolute_path);
+        let _ = std::fs::remove_dir_all(&outside);
+        let _ = std::fs::remove_dir_all(root.parent().unwrap().join("larp-core-escape-4513"));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(escaped.is_err(), "a parent escape is refused");
+        assert!(absolute.is_err(), "an absolute sub-path is refused");
+        assert!(dot.is_err(), "a current-directory sub-path is refused");
+        assert!(empty.is_err(), "an empty sub-path is refused");
+        assert!(!made_outside, "nothing was created outside the root");
     }
 }
