@@ -115,6 +115,16 @@ class MemoryABTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing required columns"):
             memory_ab.load_samples(path)
 
+    def test_duplicate_column_names_are_rejected(self):
+        path = self.root / "duplicate-columns.csv"
+        path.write_text(
+            "utc,private_commit_mb,working_set_mb,available_physical_mb,commit_headroom_mb,private_commit_mb\n"
+            "2026-01-01T00:00:00Z,200,1,1,1,20\n",
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "duplicate columns: private_commit_mb"):
+            memory_ab.load_samples(path)
+
     def test_rejects_extra_csv_columns_and_non_finite_values(self):
         extra = self.root / "extra.csv"
         extra.write_text(

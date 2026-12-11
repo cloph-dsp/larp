@@ -66,7 +66,13 @@ def load_samples(path: Path) -> list[dict]:
     """Load a memory CSV, preserving missing optional counters as unknown."""
     with path.open(newline="", encoding="utf-8-sig") as source:
         reader = csv.DictReader(source)
-        columns = set(reader.fieldnames or ())
+        fieldnames = reader.fieldnames or []
+        # A repeated header name is not a schema: DictReader keeps the last of
+        # the columns and the report silently compares the wrong one.
+        repeated = sorted({name for name in fieldnames if fieldnames.count(name) > 1})
+        if repeated:
+            raise ValueError(f"{path}: duplicate columns: {', '.join(repeated)}")
+        columns = set(fieldnames)
         missing = {"utc", *REQUIRED} - columns
         if missing:
             raise ValueError(f"{path}: missing required columns: {', '.join(sorted(missing))}")
