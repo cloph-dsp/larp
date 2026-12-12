@@ -39,13 +39,21 @@ static LAST_BEGIN: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// `LARP_EVEN_PACING=1`: frames begin at least one interval apart, never
 /// sooner to catch up (see [`wait`]). Off unless set. (Zelbrad/VIda-LARP 6426a77.)
+/// The startup line naming the even-pacing value in effect: logged on
+/// both branches so a run's pacing choice is visible either way.
+fn pacing_line(on: bool) -> &'static str {
+    if on {
+        "frame pacing: even (a frame begins at least one interval after the last, never sooner to catch up)"
+    } else {
+        "frame pacing: not even (a late frame may begin at once to catch up)"
+    }
+}
+
 fn even_pacing() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         let on = larp_core::switch::on("LARP_EVEN_PACING");
-        if on {
-            tracing::info!("frame pacing: even (a frame begins at least one interval after the last, never sooner to catch up)");
-        }
+        tracing::info!("{}", pacing_line(on));
         on
     })
 }
@@ -322,5 +330,17 @@ mod tests {
         set_cap(0);
         assert_eq!(interval(), Some(Duration::from_micros(33_333)));
         *clock() = None;
+    }
+}
+
+#[cfg(test)]
+mod pacing_line_tests {
+    use super::pacing_line;
+
+    #[test]
+    fn the_pacing_line_names_the_value_in_effect() {
+        assert!(pacing_line(true).starts_with("frame pacing: even ("), "{}", pacing_line(true));
+        assert!(pacing_line(false).starts_with("frame pacing: not even ("), "{}", pacing_line(false));
+        assert_ne!(pacing_line(true), pacing_line(false));
     }
 }
