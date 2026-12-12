@@ -50,6 +50,23 @@ fn even_pacing() -> bool {
     })
 }
 
+/// The even-pacing wait: until one interval after the last frame began,
+/// or nothing when there is no last begin or it is already past.
+fn even_wait(begun: Option<Instant>, interval: Duration, now: Instant) -> Duration {
+    begun.map_or(Duration::ZERO, |b| (b + interval).saturating_duration_since(now))
+}
+
+/// The next begin on the even schedule: the grid target when on time
+/// (within 2 ms), else now. With no last begin, now.
+fn even_next_begin(begun: Option<Instant>, interval: Duration, now: Instant) -> Instant {
+    let target = begun.map_or(now, |b| b + interval);
+    if now.saturating_duration_since(target) < Duration::from_millis(2) {
+        target
+    } else {
+        now
+    }
+}
+
 fn clock() -> std::sync::MutexGuard<'static, Option<Clock>> {
     CLOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -210,8 +227,7 @@ pub(crate) extern "system" fn wait(
         // followed by one begun at once to catch up (presents 14 ms apart after 45 ms ones at a
         // 33 ms cap), which frame generation shows as a judder.
         let begun = *LAST_BEGIN.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
-        wait = begun.map_or(Duration::ZERO, |b| (b + clock_interval()).saturating_duration_since(now));
+        wait = even_wait(begun, clock_interval(), Instant::now());
     } else if limit >= wait
         && tick > last(kind).load(Ordering::Relaxed) + 1
     {
@@ -228,10 +244,8 @@ pub(crate) extern "system" fn wait(
         if even {
             // The begin kept on the even schedule when on time (the sleep's few hundred
             // microseconds over do not add up), moved to now when late.
-            let now = Instant::now();
             let mut begun = LAST_BEGIN.lock().unwrap_or_else(|e| e.into_inner());
-            let target = begun.map_or(now, |b| b + clock_interval());
-            *begun = Some(if now.saturating_duration_since(target) < Duration::from_millis(2) { target } else { now });
+            *begun = Some(even_next_begin(*begun, clock_interval(), Instant::now()));
         }
         S_OK
     };
@@ -322,5 +336,30 @@ mod tests {
         set_cap(0);
         assert_eq!(interval(), Some(Duration::from_micros(33_333)));
         *clock() = None;
+    }
+}
+
+#[cfg(test)]
+mod even_pacing_tests {
+    use super::{even_next_begin, even_wait};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn the_even_schedule_waits_for_the_grid_and_keeps_it() {
+        let t0 = Instant::now();
+        let iv = Duration::from_millis(33);
+        // First frame: no wait, and the begin is now.
+        assert_eq!(even_wait(None, iv, t0), Duration::ZERO);
+        assert_eq!(even_next_begin(None, iv, t0), t0);
+        // On time: the remainder of the interval.
+        assert_eq!(even_wait(Some(t0), iv, t0 + Duration::from_millis(10)), Duration::from_millis(23));
+        // Late: no wait.
+        assert_eq!(even_wait(Some(t0), iv, t0 + Duration::from_millis(40)), Duration::ZERO);
+        // Early and 1 ms late: the grid target is kept.
+        assert_eq!(even_next_begin(Some(t0), iv, t0 + Duration::from_millis(30)), t0 + iv);
+        assert_eq!(even_next_begin(Some(t0), iv, t0 + Duration::from_millis(34)), t0 + iv);
+        // Exactly 2 ms late is not within the slack: begin now.
+        assert_eq!(even_next_begin(Some(t0), iv, t0 + Duration::from_millis(35)), t0 + Duration::from_millis(35));
+        assert_eq!(even_next_begin(Some(t0), iv, t0 + Duration::from_millis(50)), t0 + Duration::from_millis(50));
     }
 }
