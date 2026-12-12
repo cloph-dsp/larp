@@ -56,6 +56,13 @@ struct ApiDataV1 {
     max_fps: u32,
 }
 const _: () = assert!(std::mem::size_of::<ApiDataV1>() == 32);
+// Field offsets the AMD SDK reads (`ffx_antilag2_dx12.h` APIData_v1):
+// pinned so a reorder that kept the total at 32 bytes still fails to
+// compile instead of silently moving the pointer (#5960).
+const _: () = assert!(std::mem::offset_of!(ApiDataV1, control) == 16);
+const _: () = assert!(std::mem::offset_of!(ApiDataV1, control_len) == 24);
+const _: () = assert!(std::mem::offset_of!(ApiDataV1, max_fps) == 28);
+const _: () = assert!(std::mem::align_of::<ApiDataV1>() == 8);
 
 /// The SDK's modes (`ffx_antilag2_dx12.h`: 0 quiet, 1 on, 2 off).
 const MODE_ON: u32 = 1;
@@ -272,7 +279,7 @@ pub fn tick_start() {
 
 #[cfg(test)]
 mod tests {
-    use super::{set, should_run, wanted};
+    use super::{ApiDataV1, set, should_run, wanted};
 
     #[test]
     fn antilag2_starts_off_is_asked_and_yields_to_framegen() {
@@ -287,5 +294,14 @@ mod tests {
         assert!(!should_run(false, true));
         assert!(should_run(true, false));
         assert!(!should_run(true, true));
+    }
+
+    #[test]
+    fn the_sdk_struct_layout_is_pinned() {
+        assert_eq!(std::mem::offset_of!(ApiDataV1, control), 16);
+        assert_eq!(std::mem::offset_of!(ApiDataV1, control_len), 24);
+        assert_eq!(std::mem::offset_of!(ApiDataV1, max_fps), 28);
+        assert_eq!(std::mem::size_of::<ApiDataV1>(), 32);
+        assert_eq!(std::mem::align_of::<ApiDataV1>(), 8);
     }
 }
