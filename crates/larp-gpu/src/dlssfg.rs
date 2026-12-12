@@ -3180,7 +3180,7 @@ pub(crate) fn present(
     // The steps start when the card has made that picture (`pacer`), if
     // one was presented.
     p.let_go_of_anchor();
-    p.anchor = (pace_from_made() && p.sent > before).then_some((p.sent, now));
+    p.anchor = anchor_if(p.sent, before, pace_from_made()).then_some((p.sent, now));
     let step = p.interval / (each + 1);
     for k in 1..each {
         p.waiting.push_back((now + step * k, Shown::Generated(k as usize)));
@@ -3209,6 +3209,14 @@ pub(crate) fn before_resize() {
 /// Whether the steps between shown pictures start when the card has made
 /// the first generated one (`LARP_FG_PACE_MADE`, on unless `0`) or at the
 /// title's present, as before.
+/// Whether the pacer anchors on this frame's first generated picture:
+/// pacing runs from the card-made picture (`LARP_FG_PACE_MADE`) and this
+/// frame actually sent lists (`sent` moved past the fence value captured
+/// before `show`). A frame that sent nothing has no picture to anchor on.
+fn anchor_if(sent: u64, before: u64, pace_from_made: bool) -> bool {
+    pace_from_made && sent > before
+}
+
 fn pace_from_made() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("LARP_FG_PACE_MADE").map_or(true, |v| v.trim() != "0"))
@@ -4459,5 +4467,24 @@ mod midframe_tests {
             !midframe_decide(None, Some(16)),
             "unset with 16 queues: the default, off"
         );
+    }
+}
+
+#[cfg(test)]
+mod pacer_anchor_tests {
+    use super::anchor_if;
+
+    #[test]
+    fn the_pacer_anchors_only_on_a_presented_picture() {
+        // Pacing from made, and this frame's lists were sent: anchor.
+        assert!(anchor_if(8, 7, true));
+        assert!(anchor_if(u64::MAX, 7, true));
+        // Pacing from made, but nothing was sent for this frame (the
+        // fence value did not move): no anchor to wait on.
+        assert!(!anchor_if(7, 7, true));
+        assert!(!anchor_if(6, 7, true));
+        // Pacing from the title's present: never the card-made anchor.
+        assert!(!anchor_if(8, 7, false));
+        assert!(!anchor_if(7, 7, false));
     }
 }
