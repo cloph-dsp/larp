@@ -230,6 +230,29 @@ fn create(device: &windows::Win32::Graphics::Direct3D12::ID3D12Device) -> Result
 /// Outside the game there is no tick, so the driver is not called there;
 /// the last mode it was given stands. Turning the option off (the menu) is
 /// given at the next tick, once, and then nothing.
+/// What a tick does with the driver, from what it was last given,
+/// whether this tick runs Anti-Lag 2, and whether the interface
+/// exists already.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TickAction {
+    /// The driver already knows (or was never told): say nothing.
+    Skip,
+    /// No interface yet: creating it is this tick's update.
+    Fresh,
+    /// Go through the existing interface's update path.
+    Update,
+}
+
+fn tick_action(given: u32, run: bool, api_cached: bool) -> TickAction {
+    if !run && given != MODE_ON {
+        TickAction::Skip
+    } else if run && !api_cached {
+        TickAction::Fresh
+    } else {
+        TickAction::Update
+    }
+}
+
 pub fn tick_start() {
     let wanted = wanted();
     // Off, and the driver is not on (never told, or already told off):
@@ -242,14 +265,13 @@ pub fn tick_start() {
     let mode = if run { MODE_ON } else { MODE_OFF };
     let _one = GIVING.lock().unwrap_or_else(PoisonError::into_inner);
     let given = GIVEN.load(Relaxed);
-    // Off, and the driver already knows (or was never told): nothing more
-    // to say.
-    if !run && given != MODE_ON {
+    let action = tick_action(given, run, API.get().is_some());
+    if action == TickAction::Skip {
         return;
     }
     // Only a tick that runs Anti-Lag 2 may create the interface: frame
     // generation starting or the option going off uses the one there is.
-    let fresh = run && API.get().is_none();
+    let fresh = action == TickAction::Fresh;
     let Some(api) = api(run) else {
         return;
     };
@@ -287,5 +309,31 @@ mod tests {
         assert!(!should_run(false, true));
         assert!(should_run(true, false));
         assert!(!should_run(true, true));
+    }
+}
+
+#[cfg(test)]
+mod tick_action_tests {
+    use super::{MODE_OFF, MODE_ON, NONE, TickAction, tick_action};
+
+    #[test]
+    fn a_tick_says_nothing_when_the_driver_already_knows() {
+        // Not running, and the driver is off already (or was never told).
+        assert_eq!(tick_action(MODE_OFF, false, true), TickAction::Skip);
+        assert_eq!(tick_action(NONE, false, true), TickAction::Skip);
+        assert_eq!(tick_action(NONE, false, false), TickAction::Skip);
+        // Stopping from on: the driver must be told.
+        assert_eq!(tick_action(MODE_ON, false, true), TickAction::Update);
+    }
+
+    #[test]
+    fn a_running_tick_updates_or_creates() {
+        assert_eq!(tick_action(MODE_ON, true, true), TickAction::Update);
+        assert_eq!(tick_action(MODE_OFF, true, true), TickAction::Update);
+        assert_eq!(tick_action(NONE, true, true), TickAction::Update);
+        // No interface yet: creating it is this tick's update.
+        assert_eq!(tick_action(MODE_OFF, true, false), TickAction::Fresh);
+        assert_eq!(tick_action(NONE, true, false), TickAction::Fresh);
+        assert_eq!(tick_action(MODE_ON, true, false), TickAction::Fresh);
     }
 }
